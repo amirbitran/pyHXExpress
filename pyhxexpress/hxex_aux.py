@@ -1,5 +1,11 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.ticker as ticker
+
+import matplotlib.colors as mcolors
+import matplotlib.cm as cm
+
+
 import importlib
 import sys
 sys.path.insert(0, '/Users/amirbitran/Dropbox/CurrentStuff/Postdoc/pyHXExpress') #inserting this path at position 0 means it's at the top of sys.path and thus, in the following import commands, python will priortize this version of pyhxex over the one that pip installed
@@ -85,66 +91,163 @@ def Convert_to_pepstring(start, end): #oh lol I wrote two redundant functiosn th
     while len(end)<4:
         end = '0{}'.format(end)
     return '{}-{}'.format(start, end)
+
+
+
+def Ndeut_vs_time(fitparams,samples, xticklabels, peptide, charge, deut_times, reps, plot_thresh = 0.0, savepath = None, smartn_curves = False, pvalue_thresh=np.nan, color='blue', markersize=100, ax = None, fig=None):
+    """
+    For RT co-translational experiments, plots (for each mode) the # of deuterons vs time, and shades by fraction in the mode
+    only plot if fraction of population is more than plot_thresh
+
+    Give it the xticklabels you want to use for plotting
+    """
+    if ax==None:
+        fig, ax = plt.subplots()
+    if smartn_curves:
+        if np.isnan(pvalue_thresh):
+            raise RuntimeError('Must input a p-value threshold if using smartn_curves feature. \n Recommended to use config.Ncurve_p_accept to ensure consistency w fit')
+        ncurves = Choose_ncurves(fitparams,samples, lengths, peptide, charge, deut_time, pvalue_thresh, verboise=False)
+    else:
+        ncurves =np.nan*np.ones(len(samples))
     
-def Plot_spectrum(deutdata, fitparams, sample, peptide, charge, deut_time, reps, deut_color='blue', undeut_color='gray', plot_undeut=True, norm='Sum', labelx=True, labely=True, ax=None, rawdata = [], Spurious_peak_thresh=5, LimitMZRange=True, best_n_curves = np.nan, fontsize=20):
-    #By default plots only the intensity at the expected m/z peaks and the fit
-    #you can also have it plot the raw data if you pass it a rawdata dataframe
-    #TODO: Have it incorporate the limited m/z range
+    means = np.zeros((3, len(samples))) #mean #deuts vs sample (column), averaged over all availalbe replicates, for each mode (row)
+    mean_errs = np.zeros((3, len(samples))) #std err across replicates for above samples
+    fracs = np.zeros((3, len(samples))) #for each mode (row), mean frac population at each sample (column), averaged over replicates
+
+    for i, sample in enumerate(samples):
+        curr_means = np.nan*np.zeros((3,len(reps))) #pre initiate an array containing mean n deut for each replicate (column) and mode (row), allowing up to 3 modes
+        curr_fracs = np.zeros((3,len(reps))) #pre initiate an array containing population fraction for each  mode (row) and replicate (column), allowing up to 3 modes
+        for r, rep in enumerate(reps):
+            fits = hxex.filter_df(fitparams, sample, peptide_ranges = aux.Convert_to_pepstring(*peptide), charge=charge, timept=[deut_times[i] for k in range(len(reps))], rep=rep)
+            nboot_list = list(fits['nboot'].unique())
+            if len(nboot_list)>0: #a good proxy for the fact that this sample's parameters even exist
+                if np.isnan(ncurves[i]):  #you haven't selected smart n curves, so use the value selected by the origianl hxex algorithm (which may vary wildly from replicate to replicate and lenght to length)
+                    if min(nboot_list) > 0:
+                        best_n_curves = fits[fits['nboot']==1]['ncurves'].values[0] #from bootstrap #1, we can extract how many curves were used
+                    else: best_n_curves = fits['ncurves'].values[-1]
+                else:
+                    best_n_curves = ncurves[i]
+                    
+                params_best_fit = fits[(fits['nboot']==0) & (fits['ncurves']==best_n_curves)]['Fit_Params'].values[0]
+                params_best_fit = [float(x) for x in params_best_fit.split()]
+                scaler,nexs,mus,frx = hxex.get_params(*params_best_fit,sort=True,norm=True,unpack=True) #AB: If we removed spurious peaks, the scaler is gonna be off...
+                
+                for m, (nex, mu, frac) in enumerate(zip(nexs, mus, frx)):
+                    if frac>plot_thresh:
+                        curr_means[m,r] = nex*mu #mean # of deuterons is nex*mu, since nex is like N in binomial distribution while mu is like p
+                        curr_fracs[m,r] = frac
+                    #print('for sample {} and replicate {}, the mu values are {}'.format(sample, rep, mus))          
+        means[:,i] = np.nanmean(curr_means, axis=1)
+        mean_errs[:,i] = np.nanstd(curr_means, axis=1)/np.sqrt(len(reps))
+        fracs[:,i] =np.nanmean(curr_fracs, axis=1)
+        #print('Curr sample is {}, and the averaged means array is {}'.format(sample, np.nanmean(curr_means, axis=1)))
+    
+    xs = np.arange(0, len(samples))
+    # Convert color name to RGBA
+    base_color = np.array(mcolors.to_rgba(color))  # Convert to RGBA (tuple of 4 values)
+    scatterplots = []
+    for m in range(3):
+        # Create an array of colors, modifying only the alpha channel, to allow shading by color
+        colors = np.tile(base_color, (len(xs), 1))  # Repeat base color for each point
+        #colors[:, 3] = fracs[m,:]  # Set varying alpha values
+        colors[:, 3] = np.exp(10*(fracs[m,:]-0.5))/(1 + np.exp(10*(fracs[m,:]-0.5)))  # Set varying alpha values
+
+        sc = ax.scatter(xs, means[m,:], c=colors, s=markersize)
+        if m==0:
+            # Create a dynamic colormap where RGB stays fixed and only alpha varies
+            custom_cmap = mcolors.LinearSegmentedColormap.from_list("cmp", [(base_color[0], base_color[1], base_color[2], alpha) for alpha in np.linspace(0.0, 1, 256)] )
+
+            # Create a ScalarMappable for the colorbar
+            sm = cm.ScalarMappable(cmap=custom_cmap, norm=plt.Normalize(vmin=0.1, vmax=1))
+            sm.set_array([])  # Required for colorbar
+
+            # Add colorbar with correct alpha representation
+            cbar_ax = fig.add_axes([0.92, 0.2, 0.02, 0.6])  # [left, bottom, width, height] in figure coords
+            cbar = plt.colorbar(sm, cax=cbar_ax)
+    ax.set_xticks(xs, labels=xticklabels, fontsize=12)
+    ax.set_ylabel('# deuterons', fontsize=12)
+    ax.set_ylim(ymin=-0.1)
+    ax.tick_params(labelsize=12)
+
+    if savepath is not None:
+        fig.savefig(savepath, dpi=300, bbox_inches='tight')
+        plt.close()
+        print('Plots of parameters vs length saved to {}'.format(savepath))
+
+    return means
+
+
+def Plot_spectrum(rawdata, deutdata, fitparams, sample, peptide, charge, deut_time, reps, color='blue',  norm=None, labelx=True, labely=True, ax=None, plot_raw=True, plot_fit=True, LimitMZRange=True, delta = 0.015,best_n_curves = np.nan, fontsize=20, fullmz=[],fullInt=[], mzpeaks = [], intpeaks = [], plot_undeut=False, auto_ylim=False, linewidth=1 ):
+    #In this new version, we always need to give it the raw data
+    #It then extracts the portion of the curves that is within some delta of the expected m/z peaks, and plots those curve sin a more bold color given by deut_color
+    #this is more rigorous than just plutting those as vertical lines whcih I used to do LOL
+    #delta = 0.015 is very similar to what HD examiner uses
+
+    #Plot_spectrum can work if you provide an empty rawdata frame , proivded you give it fullmz and fullInt instead
+    #Likewise it can work if you provide it an empty deutdata dataframe, provided you give it mzpeaks and intpeaks instead
+
+    #On April 22 2025, added the option to input a list of modes to ignore, if they are spurious. Those 
+
+
     if ax is None:
         fig, ax = plt.subplots()
 
     if type(reps)==int:
         reps = [reps]
-
-    deut = hxex.filter_df(deutdata, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_time for i in range(len(reps))], rep=reps) #deut data specifically evaluated at m/z values correspondign to the peptide
-    undeut = hxex.filter_df(deutdata, sample,  peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=0, rep=1) #deut data specifically evaluated at m/z values correspondign to the peptide
     
-       
-    ydeut=np.array(deut.Intensity.copy())
-    ydeut = hxex.Filter_spurious_peaks(ydeut, thresh=Spurious_peak_thresh)
+    if type(rawdata)==pd.core.frame.DataFrame:
+        raw_df =  hxex.filter_df(rawdata, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_time for i in range(len(reps))], rep=reps)
+        fullmz = raw_df.mz.to_numpy()
+        fullInt = raw_df.Intensity.to_numpy()
+    else: #we try to read the data from a file
+        print('You must have provided fullmz and fullInt data for this to work! ')
 
-    mz = deut.mz.copy()
-    mz = mz.to_numpy()
-    if LimitMZRange and len(deut['peptide'])>0:
-        #print(deut['peptide'].iloc[0])
-        mz, ydeut = hxex.Limit_MZ(mz, ydeut, deut['peptide'].iloc[0], charge)
-    scale_ydeut = np.nansum(ydeut)
-    xdeut= charge*np.array(mz) - charge
+
+    if type(deutdata)==pd.core.frame.DataFrame:
+        peaks_df = hxex.filter_df(deutdata, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_time for i in range(len(reps))], rep=reps)
+        mzpeaks = peaks_df.mz.to_numpy() #these are the expected theoretical values for the peptide
+        intpeaks = peaks_df.Intensity.to_numpy()
+
+        if len(mzpeaks)==0:
+            print('Warning, was unable to extrac mz peaks! Check that you inputted correct timepoint for this peptide + condition, and that fit was done')
+    else:
+        print('You must have provided mzpeaks and intpeaks data for this to work! ')
+
+
+
+    if LimitMZRange and len(peaks_df['peptide'])>0:
+        mzpeaks, intpeaks = hxex.Limit_MZ(mzpeaks, intpeaks, peaks_df['peptide'].iloc[0], charge)
+
+    
+    #mzpeaks[np.where(intpeaks==0)] = np.nan #the spruious values in intpeaks woudl have already been set to zero during the initial fitting, so we just identify those zeros and set the mz values there to nan, so that we don't extract those peaks later
+    #delta = 0.025  #in HD examiner, it's more like 0.015
+    mask = np.any(np.abs(fullmz[:, None] - mzpeaks) < delta, axis=1) #thanks GPT
+    indices = np.where(mask)[0]
+    reducedmz = np.nan*np.ones(np.shape(fullmz))
+    reducedInt =np.nan*np.ones(np.shape(fullInt)) 
+    reducedmz[indices] = fullmz[indices]
+    reducedInt[indices]=fullInt[indices]
+
+
+    n_binsdeut = len(intpeaks)-1
+    scale_ydeut = np.nansum(intpeaks)
     if norm=='Sum':
         ydeutnorm = scale_ydeut
     elif norm=='Max':
-        ydeutnorm = np.nanmax(ydeut)
+        ydeutnorm = np.nanmax(intpeaks)
     else:
         ydeutnorm = 1
+
+
+    if plot_raw:
+        ax.plot(fullmz, fullInt/ydeutnorm, color='gray', linestyle = ':', alpha= 0.33, linewidth=linewidth)
+    ax.plot(reducedmz, reducedInt/ydeutnorm, color=color, linestyle = ':', alpha= 1, linewidth=linewidth)
     
-    if type(rawdata)==pd.core.frame.DataFrame: #then we plot the raw spectra
-        rawdeut = hxex.filter_df(rawdata, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_time for i in range(len(reps))], rep=reps)
-        rawint = rawdeut.Intensity
-        ax.plot(charge*rawdeut.mz - charge, rawint, alpha=0.5, color='k')
-
-
-    
-    
-    ax.vlines(xdeut, [0 for ii in range(len(xdeut))],ydeut/ydeutnorm, color=deut_color) #this ydeutnorm is a bit too small
-    n_binsdeut = len(ydeut)-1
-
-    yundeut = np.array(undeut.Intensity.copy())
-    yundeut = hxex.Filter_spurious_peaks(yundeut, thresh=Spurious_peak_thresh)
-    xundeut= charge*np.array(undeut.mz.copy()) - charge
-    if norm=='Sum':
-        yundeutnorm = scale_ydeut
-    elif norm=='Max':
-        yundeutnorm = np.nanmax(yundeut)
-    else:
-        yundeutnorm = 1
-    if plot_undeut:
-        ax.vlines(xundeut, [0 for ii in range(len(xundeut))],yundeut/yundeutnorm, color=undeut_color, linestyle=':')
-
     #get the fit function for deuterated sample and plot it
     deutfit = hxex.filter_df(fitparams, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_time for i in range(len(reps))], rep=reps)
-    
-    if not deutfit.empty:
-        Current_Isotope = hxex.get_na_isotope(deut['peptide'].values[0],charge,npeaks=None,mod_dict={}) #theoretical isotopic distribution for undeuterated
+
+    if not deutfit.empty and plot_fit:
+        Current_Isotope = hxex.get_na_isotope(peaks_df['peptide'].values[0],charge,npeaks=None,mod_dict={}) #theoretical isotopic distribution for undeuterated
         fits = deutfit.copy() 
         nboot_list = list(fits['nboot'].unique())
         if np.isnan(best_n_curves): #you haven't inputted best_n_curves, so use the value selected by the origianl hxex algorithm (which may vary wildly from replicate to replicate and lenght to length)
@@ -158,9 +261,10 @@ def Plot_spectrum(deutdata, fitparams, sample, peptide, charge, deut_time, reps,
             scaler,nexs,mus,fracs = hxex.get_params(*params_best_fit,sort=True,norm=True,unpack=True) #AB: If we removed spurious peaks, the scaler is gonna be off...
             fracsum = np.sum(fracs)
             #print('nbins is {}'.format(n_binsdeut)) #AB
+            
             fit_y = n_binom_isotope_AB( n_binsdeut, Current_Isotope, *params_best_fit ) * scale_ydeut  #The n_binom_isotope function comes out pre-normalized to 1, but then we scale it up based on the intensity of the curve
-            ax.plot(xdeut, fit_y/ydeutnorm, color=deut_color)  #if norm = 'Sum', then ydeutnorm is 1, and so we undo the multiplication by scale_ydeut in previosu line, yeidling a normalized curve
-            #print('First 10 values of fit_y are {}'.format(fit_y[0:10])) #AB
+            #print('The first 10 elements of fit_y/ydeutnorm are \n {} \n The first 10 elements of mzpeaks are\n {}'.format(fit_y[0:10]/ydeutnorm, mzpeaks[0:10]))
+            ax.plot(mzpeaks, fit_y/ydeutnorm, color=color, linewidth=linewidth)  #if norm = 'Sum', then ydeutnorm is 1, and so we undo the multiplication by scale_ydeut in previosu line, yeidling a normalized curve
             #print('Current isotope is: {}'.format(Current_Isotope))
             #plot the different modes individually as a dashed line
 
@@ -170,11 +274,13 @@ def Plot_spectrum(deutdata, fitparams, sample, peptide, charge, deut_time, reps,
                 mu = mus[k]                
                 frac = fracs[k]/fracsum                                    
                 fit_yk = np.power( 10.0, scaler )  * frac * binom_isotope( n_binsdeut, nex, mu,Current_Isotope) * scale_ydeut
-                ax.plot( xdeut, fit_yk/ydeutnorm, linestyle=linestyles[k], color=deut_color)
+                
+                
+                ax.plot( mzpeaks, fit_yk/ydeutnorm, linestyle=linestyles[k], color=color, linewidth=linewidth)
                 
 
     if labelx:
-        ax.set_xlabel('mass (Da)', fontsize=fontsize)
+        ax.set_xlabel('m/z', fontsize=fontsize)
     if labely:
         if norm=='Sum':
             ax.set_ylabel('Norm. Intensity', fontsize=fontsize)
@@ -182,22 +288,84 @@ def Plot_spectrum(deutdata, fitparams, sample, peptide, charge, deut_time, reps,
             ax.set_ylabel('Intensity/Max Int.', fontsize=fontsize)
         else:
             ax.set_ylabel('Intensity', fontsize=fontsize)
-    
-    # Get current x limits
-    x_min, x_max = ax.get_xlim()
-    x_min = np.round(x_min)
-    x_max = np.round(x_max)
-    #x_min = 5*np.floor(x_min/5) #convert so that it's always multiples of 5 on the axis
-    #x_max = 5*np.ceil(x_max/5)
 
-    # Set x ticks every 5 units
-    ax.set_xticks(np.arange(x_min, x_max + 1, 5))
+    Delta = mzpeaks[1] - mzpeaks[0]
+
+    ax.set_xlim((np.nanmin(mzpeaks) - Delta/2, np.nanmax(mzpeaks)+Delta/2))
+
+
+    if plot_undeut:
+        peaks_df_undeut = hxex.filter_df(deutdata, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=0, rep=reps[0])
+        mzpeaks_undeut = peaks_df_undeut.mz.to_numpy() #these are the expected theoretical values for the peptide
+        intpeaks_undeut = peaks_df_undeut.Intensity.to_numpy()
+
+        scale_yundeut = np.nansum(intpeaks_undeut)
+        if norm=='Sum':
+            yundeutnorm = scale_yundeut
+        elif norm=='Max':
+            yundeutnorm = np.nanmax(intpeaks)
+        else:
+            yundeutnorm = 1
+        ax.plot( mzpeaks_undeut, intpeaks_undeut/yundeutnorm, color='k', linestyle = ':')
+    else:
+        intpeaks_undeut = np.array([np.nan])
+
+
+    if auto_ylim:
+        try:
+            if norm=='Sum':
+                ax.set_ylim((-0.01, 1.1*np.nanmax([np.nanmax(reducedInt/ydeutnorm),np.nanmax(intpeaks_undeut/ydeutnorm) ])))
+            else:
+                ax.set_ylim((-0.1, 1.1*np.nanmax([np.nanmax(reducedInt/ydeutnorm),np.nanmax(intpeaks_undeut/ydeutnorm) ])))
+        except ValueError:
+            pass
+        
+    # # Get current x limits
+    # x_min, x_max = ax.get_xlim()
+    # x_min = np.round(x_min)
+    # x_max = np.round(x_max)
+    # #x_min = 5*np.floor(x_min/5) #convert so that it's always multiples of 5 on the axis
+    # #x_max = 5*np.ceil(x_max/5)
+
+    # # Set x ticks every 5 units
+    # ax.set_xticks(np.arange(x_min, x_max + 1, 5))
     ax.tick_params(labelsize=fontsize)
 
-    return deut
+
+    if norm==None: #insist on scientific notation, thankms GPT
+        #ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x:.2e}"))
+        ax.yaxis.set_major_formatter(
+        ticker.FuncFormatter(lambda x, _: "0" if x == 0 else f"{x:.1e}".replace(".0e", "e"))
+        )
 
 
-def Spec_vs_len(deutdata, fitparams,samples, lengths, peptide, charge, deut_time, reps, figsize = (16,6), xlim= None, norm='Max', plot_undeut=True, rawdata=[], savepath = None, LimitMZRange=True, smartn_curves = False, pvalue_thresh=np.nan, titles=[], fontsize=12, ax = None, return_ncurves=False ):
+    #return deut
+
+            
+def Get_centroid(peptide, charge, sample,mode, deut_time, rep, fitparams, deutdata ):
+    """
+    For a given peptide, and charge state, sample and deuteration time,, extracts the theoretical centroid (in m/z space) for a given mode
+    """
+    deutfit = hxex.filter_df(fitparams, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_time], rep=rep)
+    fits = deutfit.copy() 
+    params_best_fit = fits.copy()[(fits['nboot']==0) & (fits['ncurves']==mode)]['Fit_Params'].values[0]
+    params_best_fit = [float(x) for x in params_best_fit.split()]
+    scaler,nexs,mus,fracs = hxex.get_params(*params_best_fit,sort=True,norm=True,unpack=True) #AB: If we removed spurious peaks, the scaler is gonna be off...
+    maxdeuteration = nexs*mus
+    maxdeuteration = maxdeuteration[0]
+
+    peaks_df = hxex.filter_df(deutdata, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_time], rep=rep)
+    mzpeaks = peaks_df.mz.to_numpy() #these are the expected theoretical values for the peptide
+    intpeaks = peaks_df.Intensity.to_numpy()
+    n_binsdeut = len(intpeaks)-1
+    undeut_isotope = hxex.get_na_isotope(deutfit['peptide'].values[0],charge)
+    fit_y = n_binom_isotope_AB( n_binsdeut, undeut_isotope, *params_best_fit )
+    centroid = np.nansum(fit_y*mzpeaks)/np.nansum(fit_y)
+
+    return centroid
+
+
+def Spec_vs_len(rawdata,deutdata, fitparams,samples, lengths, peptide, charge, deut_time, reps, figsize = (16,6), xlim= None, norm=None, plot_undeut=False, savepath = None, LimitMZRange=False, smartn_curves = False, pvalue_thresh=np.nan, titles=[], fontsize=12, ax = None, return_ncurves=False ):
     #plots spectrum vs length
     #You can decide to let it choose # of curves at each length if you set smartn_curves to True
     #if you set return_ncurves = True, then it gives you back the values for smartn_curves that it chose at each lenght
@@ -225,7 +393,7 @@ def Spec_vs_len(deutdata, fitparams,samples, lengths, peptide, charge, deut_time
             else:
                 labelx, labely = (False, False)
         
-            Plot_spectrum(deutdata, fitparams,sample, peptide, charge, deut_time, rep, norm=norm,ax = ax[rep-1,i],labelx=labelx, labely=labely, plot_undeut=plot_undeut, rawdata=rawdata,LimitMZRange=LimitMZRange, best_n_curves = ncurves[i], fontsize=fontsize)
+            Plot_spectrum(rawdata,deutdata, fitparams,sample, peptide, charge, deut_time, rep, norm=norm,ax = ax[rep-1,i],labelx=labelx, labely=labely, plot_undeut=plot_undeut, rawdata=rawdata,LimitMZRange=LimitMZRange, best_n_curves = ncurves[i], fontsize=fontsize)
             
             ax[rep-1,i].set_title(titles[i], fontsize=20)
             if xlim is not None:
@@ -262,6 +430,70 @@ def ReadRawData(metadf_run, sample, peptide, charge, deut_time, rep ):
     mz = rawdf['m/z'].to_numpy()
     Int = rawdf['Intensity'].to_numpy()
     return mz, Int
+
+def FracDeut_vs_pep(fitparams,all_peptides, all_charges, all_titles, samples, reps, deut_time,plt_offsets = [-0.3, 0, 0.3], hatches = [None, '**', None], alphas = [1,0.6, 1], fills = [True, True, False], backup_peps={}, backup_charges = {}, ax = [], colors = []):
+    """
+    You give it a list of peptides (all_peptides) and charges (all_charges)
+    It plots deuteration for each peptide as a bar graph
+    For now, will always use the unimodal fit
+
+    Can plot for multiple samples as multiple bars stacked next ot each other
+
+    in some cases, a peptide will be found in some conditions but not others.
+    you can provide backup dictionaries so that a different, similar peptide and/or charge state can be used when the first-choice isn't present
+
+
+    """
+    pep_centers = [np.mean(pep) for pep in all_peptides ]
+
+    all_peptides = [x for _,x in sorted(zip(pep_centers, all_peptides))]
+    all_charges = [x for _,x in sorted(zip(pep_centers, all_charges))]
+    all_titles = [x for _,x in sorted(zip(pep_centers, all_titles))]
+
+    if len(ax)==0:
+        fig, ax = plt.subplots()
+    
+    if len(colors)==0:
+        colors = ['blue' for i in range(len(samples))]
+
+    for i, sample in enumerate(samples):
+        xs= []
+        ys = []
+        y_errs = [] #errorbars, treated as std err of mean, in case multiple replicates are used
+        for j, (peptide, charge, title) in enumerate(zip(all_peptides, all_charges, all_titles)):
+            xs.append(j + plt_offsets[i])
+            curr_ys = [] #individual deuteration for replicates
+            for rep in reps:
+                fits = hxex.filter_df(fitparams, sample, range=list(peptide), charge=charge,  timept=[deut_time for i in range(len(reps))], rep=rep)
+            
+
+                if len(fits)==0:
+                    print('In sample {}: Peptide {} z={} not found'.format(sample, peptide, charge))
+                    if len(backup_peps)>0:
+                        fits = hxex.filter_df(fitparams, sample, range=list(backup_peps[peptide]), charge=backup_charges[peptide],  timept=[deut_time for i in range(len(reps))], rep=rep)
+    
+                if len(fits)>0:
+                    peptide_seq = fits['peptide'].values[0]
+                    best_n_curves = 1 #since it's full lenght, ignore bimodals and treat them as spurious if there are any..
+                    params_best_fit = fits[(fits['nboot'] == 0) & (fits['ncurves'] == best_n_curves)]['Fit_Params'].values[0]
+                    params_best_fit = [float(x) for x in params_best_fit.split()]
+                    scaler, nexs, mus, fracs = hxex.get_params(*params_best_fit, sort=True, norm=True, unpack=True)  # AB: If we removed spurious peaks, the scaler is gonna be off...
+                    means = np.multiply(nexs, mus) #for each mode, mean # of deuterons
+                    n_amides = hxex.count_amides(peptide_seq)
+                    frac_deut = means[0]/(n_amides)
+                    curr_ys.append(frac_deut)
+                
+            ys.append(np.nanmean(curr_ys))
+            y_errs.append(np.nanstd(curr_ys)/np.sqrt(len(curr_ys)))
+                    #ax.bar(j - plt_offsets[i], frac_deut, color=color, width = 0.15, hatch = hatches[i])
+        #ax.bar(xs, ys, width=0.25, color=colors, hatch=hatches[i], label = sample, fill = fills[i])
+        ax.bar(xs, ys, width=0.25, color=colors,  label = sample, fill = fills[i], edgecolor = colors, alpha = alphas[i], hatch = hatches[i], yerr = y_errs)
+        #ax.bar(xs, ys, width=0.25, color=colors,  label = sample, alpha = alphas[i], edgecolor = colors)
+
+    ax.set_xticks(ticks = np.arange(0, len(all_peptides)),labels = ['{}-{}'.format(pep[0], pep[1]) for pep in all_peptides],ha ='center', rotation=45, fontsize=20)
+    ax.tick_params(labelsize=12)
+    ax.set_ylabel('Fraction deuterated', fontsize=12)
+
 
 def Ndeut_vs_len(fitparams,samples, lengths, peptide, charge, deut_time, reps,markerscale= 600, plot_thresh = 0.0, savepath = None, smartn_curves = False, pvalue_thresh=np.nan):
     #only plot if fraction of population is more than plot_thresh
@@ -321,6 +553,7 @@ def Ndeut_vs_len(fitparams,samples, lengths, peptide, charge, deut_time, reps,ma
         fig.savefig(savepath, dpi=300, bbox_inches='tight')
         plt.close()
         print('Plots of parameters vs length saved to {}'.format(savepath))
+
 
 
 
@@ -971,6 +1204,15 @@ def GetCoreColor(pep):
     else:
         color = 'maroon'
     return color
+
+
+def GetHalotagColor(pep):
+    meanvalue = np.mean([pep[0], pep[1]])
+    if meanvalue<130 or meanvalue>217:
+        color = GetCoreColor(pep)
+    else:
+        color = GetLidColor(pep)
+    return color 
     
 def GetLidColor(pep):
     colormap = plt.cm.RdPu
@@ -1075,3 +1317,118 @@ def Make_colorbar(cmap, spacing=0.25):
 
     # Display the color bar
     plt.show()
+
+def RT_spectrum_vs_time(samples,rawdata, deutdata, fitparams, metadf_run, Data_DIR, peptide, charge, deut_times, rep, labels= [], axes = [], color='blue', plot_raw=True, norm=None, plot_undeut=False, best_n_curveslist = [], fontsize=16, linewidth=2.5, titles=True):
+    #variable best_n_curveslist tells you, for each sample, how many curves to use
+    if len(axes)==0:
+        ncols = 3
+        nrows = int(np.ceil(len(samples)/ncols))
+        fig, axes = plt.subplots(nrows,ncols)
+        axes=np.atleast_2d(axes)
+        fig.set_size_inches(8*nrows,8)
+        plt.subplots_adjust(wspace=0.4, hspace=0.4)
+    else:
+        axes = np.atleast_2d(axes)
+        nrows = np.shape(axes)[0]
+        ncols = np.shape(axes)[1]
+    
+
+    if 1000000 in deut_times: #extract deuteration in the max deut sample, and draw a vertical line in all axes at that deut value
+        maxdeutsample = samples[deut_times.index(1000000)]
+        print(maxdeutsample)
+        mode = 1
+        maxdeuteration = Get_centroid(peptide, charge, maxdeutsample,mode, 1000000, rep, fitparams, deutdata )
+    else:
+        maxdeuteration = np.nan
+        
+
+    indices = [[np.floor(i/ncols), np.mod(i,ncols)] for i in range(len(samples))]  
+    #print(indices)     
+    for i, sample in enumerate(samples):
+        index = indices[i]
+        #print(index)
+        ax=axes[int(index[0]),int(index[1])]
+        if titles:
+            ax.set_title(labels[i])
+
+        pepstr = Convert_to_pepstring(peptide[0], peptide[1])
+
+        #below is a path to datafile
+        
+        filtered_row = metadf_run[(metadf_run['start_seq'] == peptide[0]) & (metadf_run['end_seq'] == peptide[1])]
+        #print('For peptide {} and sample {}, here is filtered_row: \n {}'.format(peptide, sample, filtered_row))
+        foldername = filtered_row['file'].iloc[0]
+        #print(deut_times[i])
+        if deut_times[i]==1000000:
+            path =  os.path.join(Data_DIR, sample, foldername, 'Full-D-{}-z{}.csv'.format( rep, charge) )
+            best_n_curves=1 #can insist that fully deuterated be fit to unimodal
+        else:
+            path =  os.path.join(Data_DIR, sample, foldername, '{}s-{}-z{}.csv'.format(deut_times[i], rep, charge) )
+            
+            if len(best_n_curveslist)>0:
+                best_n_curves = best_n_curveslist[i]
+            else:
+                best_n_curves=np.nan
+
+        if sample in rawdata['sample'].unique():
+            #print(sample)
+        #if sample in fitparams.loc[fitparams['peptide_range']==pepstr]['sample'].unique():
+            if os.path.exists(path): # a sign that the fit worked
+                print(path)
+                Plot_spectrum(rawdata, deutdata, fitparams, sample, peptide, charge,\
+                        deut_times[i], rep, color=color,  norm=norm, labelx=True, \
+                            labely=True, ax=ax, plot_raw=plot_raw,  LimitMZRange=True, \
+                                delta = 0.015,best_n_curves = best_n_curves, fontsize=fontsize, plot_undeut=plot_undeut, auto_ylim=True, linewidth=linewidth)
+                if deut_times[i]==1000000:
+                    xlim = ax.get_xlim()
+                if not np.isnan(maxdeuteration):
+                    ymin, ymax = ax.get_ylim()  # get current y-axis limits
+                    #print(ymin, ymax)
+                    ax.vlines(x=maxdeuteration, ymin=ymin, ymax=ymax, linestyle = '-', linewidth=5*linewidth, alpha=0.5, color='gray')
+            else:
+                print('Path {} does not exist'.format(path))
+        else: #for instance for negative controls, we didn't do a fit, but we're still gonna try and plot the raw data
+            
+            df = pd.read_csv(path, header=None)
+            fullmz = df[0].to_numpy()
+            fullInt = df[1].to_numpy()
+
+            reps = [rep]
+            #if we didn't do a fit, we can still extract the peaks (and the m/z intervals for these peaks) from one of our other samples
+            #dynamically look for the first sample for whcih the fit was done and succeeded for this peptide
+            mzpeaks = []
+            s=-1
+            while len(mzpeaks)==0:
+                s=s+1
+                sample_to_try = samples[s]
+                peaks_df = hxex.filter_df(deutdata, sample_to_try, \
+                                    peptide_ranges = Convert_to_pepstring(*peptide), charge=charge,\
+                                        timept=[deut_times[i] for i in range(len(reps))], rep=reps)
+                mzpeaks = peaks_df.mz.to_numpy() #these are the expected theoretical values for the peptide
+                intpeaks = peaks_df.Intensity.to_numpy()
+
+            #Plot_spectrum can work if you provide an empty rawdata frame , proivded you give it fullmz and fullInt instead
+            #Likewise it can work if you provide it an empty deutdata dataframe, provided you give it mzpeaks and intpeaks instead
+            Plot_spectrum([], [], fitparams, sample, peptide, charge,\
+                        deut_times[i], rep, color=color,  norm=norm, labelx=True, \
+                            labely=True, ax=ax, plot_raw=plot_raw,  LimitMZRange=False, \
+                                delta = 0.015,best_n_curves = np.nan, fontsize=fontsize, \
+                                    fullmz = fullmz, fullInt=fullInt, mzpeaks=mzpeaks, intpeaks=intpeaks, auto_ylim=True, linewidth=linewidth)
+        
+        if i!=len(samples)-1:
+            ax.set_xlabel('')
+            ax.set_ylabel('')
+            ax.xaxis.set_major_formatter(ticker.NullFormatter())
+        
+        if len(ax.lines) == 0 and len(ax.patches) == 0 and len(ax.collections) == 0 and len(ax.images) == 0:
+            ax.figure.delaxes(ax)
+
+        
+        
+    if 1000000 in deut_times: #if we had a fully deuterated sample, set xlim for all other samples based on taht one
+        #print(xlim)
+        for i in range(len(samples)):
+            index = indices[i]
+            axes[int(index[0]),int(index[1])].set_xlim(xlim)
+
+            
