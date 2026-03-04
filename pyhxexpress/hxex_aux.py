@@ -118,7 +118,7 @@ def Ndeut_vs_time(fitparams,samples, xticklabels, peptide, charge, deut_times, r
         curr_means = np.nan*np.zeros((3,len(reps))) #pre initiate an array containing mean n deut for each replicate (column) and mode (row), allowing up to 3 modes
         curr_fracs = np.zeros((3,len(reps))) #pre initiate an array containing population fraction for each  mode (row) and replicate (column), allowing up to 3 modes
         for r, rep in enumerate(reps):
-            fits = hxex.filter_df(fitparams, sample, peptide_ranges = aux.Convert_to_pepstring(*peptide), charge=charge, timept=[deut_times[i] for k in range(len(reps))], rep=rep)
+            fits = hxex.filter_df(fitparams, sample, peptide_ranges = Convert_to_pepstring(*peptide), charge=charge, timept=[deut_times[i] for k in range(len(reps))], rep=rep)
             nboot_list = list(fits['nboot'].unique())
             if len(nboot_list)>0: #a good proxy for the fact that this sample's parameters even exist
                 if np.isnan(ncurves[i]):  #you haven't selected smart n curves, so use the value selected by the origianl hxex algorithm (which may vary wildly from replicate to replicate and lenght to length)

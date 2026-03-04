@@ -812,9 +812,10 @@ def n_binom_isotope( bins, *params ): #allfracsversion
     Another note by AB: originally, "bins" was supposed to be an integer correspondign to the number of exhangable deuterons, but I changed it so that now, it shoudl be an array ranging from 0 to N deuterons 
     This is because it makes it more compatible with scipy's nan policies if the x input argument to whatever funciton we're fitting is an array rather than a single integer
     '''
-    # params takes the form [ scaler, mu_1, ..., mu_n, frac_1, ..., frac_n] 
+    # params takes the form [ scaler, nex1,...,nex_n,mu_1, ..., mu_n, frac_1, ..., frac_n] 
+    #The # of parameters is thus n_curves*2 + 1
     nexchangable_deuts = len(bins) - 1 #minus one because the bins array goes from 0 to Ndeuterons, and the length of tha tarray 1 greater than the # of deuterons
-    n_curves = int(( len(params) + 1) / 3.0 )
+    n_curves = int(( len(params) + 1) / 3.0 ) 
     log_scaler = params[0]
     n_array = np.array( params[1:n_curves+1] )
     mu_array = np.array( params[n_curves+1:2*n_curves+1] )
@@ -1559,6 +1560,7 @@ def run_hdx_fits(metadf,user_deutdata=pd.DataFrame(),user_rawdata=pd.DataFrame()
                         # F = (prev_rss - curr_rss)/(dof_prev - dof_curr) / (rss_curr / dof_curr)
                         #   = (prev_rss - rss)/(n_bins + 1 - (n_params - 3) - (nbins + 1 - n_params)) / (rss / (nbins + 1 - n-params))
                         #                      xnbinsx + x1x - xnparamsx + 3 - xnbinsx - x1x + xnparamsx  = 3 (1 x frac, mu, nex for each additional curve)
+                        #3 is the number of additional parameters we add as we increase the # of curves
                         F = ( ( prev_rss - rss ) / (3)  ) / ( rss / ( n_bins + 1 - n_params ) ) #AB: thsi is where we compute the p values,need to understnad how..
                         p = 1.0 - stats.f.cdf( F, 3, n_bins + 1 - n_params )  #AB: this is the cumulkative distribution for the F distribution
                         #The idea is that the F distribution governs the ratio of two chi-squared distributed variables, when normalized by their # of degrees of freedom
